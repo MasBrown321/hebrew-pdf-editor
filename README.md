@@ -5,16 +5,26 @@ PDF files are opened, edited and saved on your device. Nothing is uploaded.
 
 ## Run it
 
-It is a static site with no build step. Serve this folder with any web server:
+It is a static site with no build step. Serve the `site` folder with any web server:
 
-    python3 -m http.server
+    python3 -m http.server -d site
+
+## iPhone and iPad
+
+Every push builds an unsigned IPA and publishes it under Releases. Add this source to a sideloading app that reads
+AltStore-style sources, and sign the app with your own certificate or Apple ID:
+
+    https://masbrown321.github.io/hebrew-pdf-editor/source.json
+
+Requires iOS 16.4 or later.
 
 ## Files
 
-- `index.html`: the interface
-- `engine.js`: rebuilds typing order from glyph positions and writes edits back
-- `vendor/`: MuPDF.js 1.28.6 and bidi-js
-- `fonts/`: Hebrew and Latin subsets of Arimo, David Libre, Tinos, Frank Ruhl Libre and Heebo, merged and renamed
+- `site/index.html`: the interface
+- `site/engine.js`: rebuilds typing order from glyph positions and writes edits back
+- `site/vendor/`: MuPDF.js 1.28.6 and bidi-js
+- `ios/`: the iPhone app, a thin wrapper around the same site
+- `site/fonts/`: Hebrew and Latin subsets of Arimo, David Libre, Tinos, Frank Ruhl Libre and Heebo, merged and renamed
 
 ## Known limits
 

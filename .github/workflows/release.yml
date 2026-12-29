@@ -1,0 +1,71 @@
+name: Release
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: release
+jobs:
+  ios:
+    runs-on: macos-latest
+    permissions:
+      contents: write
+    env:
+      VERSION: 1.0.${{ github.run_number }}
+    steps:
+      - uses: actions/checkout@v7
+      - run: brew install xcodegen
+      - name: Build unsigned app
+        working-directory: ios
+        run: |
+          xcodegen generate
+          xcodebuild -project HebrewPDF.xcodeproj -scheme HebrewPDF -configuration Release \
+            -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build \
+            MARKETING_VERSION="$VERSION" CURRENT_PROJECT_VERSION="${{ github.run_number }}" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build
+      - name: Package IPA and source
+        run: |
+          mkdir -p Payload dist
+          cp -R ios/build/Build/Products/Release-iphoneos/HebrewPDF.app Payload/
+          test -f Payload/HebrewPDF.app/site/index.html
+          zip -qry dist/HebrewPDF.ipa Payload
+          python3 scripts/make_source.py dist/HebrewPDF.ipa "$GITHUB_REPOSITORY" "$VERSION" dist/source.json
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "v$VERSION" dist/HebrewPDF.ipa dist/source.json --target "$GITHUB_SHA" --title "Hebrew PDF $VERSION" --notes "Unsigned IPA. Sign it with your own sideloading app."
+      - uses: actions/upload-artifact@v7
+        with:
+          name: source
+          path: dist/source.json
+  site:
+    needs: ios
+    if: ${{ !cancelled() }} # the website still updates if the iPhone build fails
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        if: needs.ios.result == 'success'
+        with:
+          name: source
+          path: site
+      - name: Keep the previous source if the iPhone build failed
+        if: needs.ios.result != 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release download --pattern source.json --dir site || true
+      - uses: actions/configure-pages@v6
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: site
+      - id: deploy
+        uses: actions/deploy-pages@v5

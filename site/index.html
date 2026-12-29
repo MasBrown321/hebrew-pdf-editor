@@ -227,7 +227,12 @@ function ready(n) { cur = null; adding = false; nUndo = nRedo = 0; name = n; $('
 $('save').onclick = async () => {
   if (cur && !finish(true)) return
   let data; try { data = new Blob([E.save()], { type: 'application/pdf' }) } catch (e) { console.error(e); return note('The PDF could not be saved. Undo the last change and try again.') }
-  const filename = name.replace(/\.pdf$/i, '') + ' - edited.pdf', dl = await window.claude?.use?.('downloads')
+  const filename = name.replace(/\.pdf$/i, '') + ' - edited.pdf', native = window.webkit?.messageHandlers?.savePDF
+  if (native) { // iPhone app: hand the file to the share sheet
+    const url = await new Promise((ok, no) => { const f = new FileReader(); f.onload = () => ok(f.result); f.onerror = no; f.readAsDataURL(data) })
+    native.postMessage({ name: filename, data: url.slice(url.indexOf(',') + 1) }); return note('Choose where to save the PDF.')
+  }
+  const dl = await window.claude?.use?.('downloads')
   if (!dl) { // ordinary website: let the browser download it
     const a = document.createElement('a'); a.href = URL.createObjectURL(data); a.download = filename; document.body.append(a); a.click(); a.remove()
     setTimeout(() => URL.revokeObjectURL(a.href), 60000); return note('Saved as ' + filename)
@@ -269,6 +274,13 @@ try {
   let ok = false
   if (last) try { ok = E.open(last.bytes) === 'ok'; if (ok) { ready(last.name); note('Your last file is still open. ' + TIP) } } catch { ok = false }
   if (!ok) { sample(); note('This is a sample. ' + TIP + ' Or open your own PDF.') }
+  // iPhone app: a PDF opened from Files or Mail
+  window.openIncoming = async () => {
+    const n = window.incoming; if (!n) return
+    window.incoming = null; if (cur) finish(true)
+    load(new File([await bytes('./incoming.pdf?' + Date.now())], n))
+  }
+  await window.openIncoming()
 } catch (e) { console.error(e); $('bar').hidden = true; note('The editor could not load. Check your connection and reload the page.') }
 </script>
 </body></html>
