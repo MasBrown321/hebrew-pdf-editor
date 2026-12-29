@@ -1,0 +1,274 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<title>Hebrew PDF editor</title>
+<meta name="claude:search" content="A PDF text editor that handles Hebrew and mixed Hebrew-English lines correctly. Open a PDF, tap a line, retype it, add new text, undo, and save the edited file. White pages on a grey desk with a yellow highlight on the line being edited. Also known as a right-to-left PDF editor.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Heebo:wght@400;500;700&display=swap">
+<style>
+:root{color-scheme:light dark;--desk:light-dark(#d8d8d4,#1a1a19);--bar:light-dark(#fff,#262624);--ink:light-dark(#111,#f3f3ef);--soft:light-dark(#5a5a55,#b4b4ac);--line:light-dark(#c2c2bc,#44443f);--field:light-dark(#f1f1ee,#161615);--hi:#ffe600}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}[hidden]{display:none!important}
+body{margin:0;background:var(--desk);color:var(--ink);font:16px/1.5 Heebo,Arial,sans-serif;overflow-x:clip}
+button,select,textarea,input{font:inherit;color:inherit}
+button,select{min-height:44px;border:1px solid var(--line);background:var(--bar);border-radius:6px;padding:0 14px;cursor:pointer;white-space:nowrap}
+button:disabled{opacity:.35;cursor:default}button[aria-pressed=true]{background:var(--ink);color:var(--bar);border-color:var(--ink)}
+.main{background:var(--hi);color:#111;border-color:var(--hi);font-weight:700}
+:focus-visible{outline:3px solid #0a5cff;outline-offset:2px}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style></head><body>
+<style>
+header{position:sticky;top:0;z-index:5;background:var(--bar);border-bottom:1px solid var(--line);padding:8px 16px;display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+h1{font-size:18px;font-weight:700;margin:0;flex:1 1 180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;line-height:44px}
+.tools{display:flex;gap:6px;flex-wrap:wrap}.ic{width:44px;padding:0;font-size:20px}
+@media(max-width:620px){h1{flex-basis:120px}.tools{order:3;width:100%}.tools button:not(.ic){flex:1 1 auto;padding:0 8px}.editing header{position:static}}
+#note{margin:0;padding:10px 16px;font-size:15px;text-align:center;color:var(--soft)}
+#bar{height:6px;max-width:320px;margin:0 auto;background:var(--line);border-radius:3px;overflow:hidden}#bar i{display:block;height:100%;width:0;background:var(--hi)}
+</style>
+<header>
+  <h1 id="name" dir="auto">Hebrew PDF editor</h1>
+  <div class="tools">
+    <button id="open" disabled>Open PDF</button>
+    <button id="add" aria-pressed="false" disabled>Add text</button>
+    <button id="undo" class="ic" aria-label="Undo" disabled>↶</button>
+    <button id="redo" class="ic" aria-label="Redo" disabled>↷</button>
+    <button id="zoom" aria-label="Zoom" disabled>100%</button>
+  </div>
+  <button id="save" class="main" disabled>Save PDF</button>
+</header>
+<p id="note" role="status">Loading the editor…</p>
+<div id="bar"><i></i></div>
+<input type="file" id="file" accept="application/pdf,.pdf" hidden>
+<style>
+#pages{overflow-x:auto;padding:4px 16px 60vh}
+.pg{position:relative;margin:0 auto 20px;background:#fff;box-shadow:0 2px 10px #0003;width:calc(min(860px,100%)*var(--z,1))}
+.pg canvas{display:block;width:100%;height:100%}
+.ln{position:absolute;min-height:0;padding:0;border:0;border-radius:2px;background:transparent}
+@media(hover:hover){.ln:hover{background:#ffe60055}}
+.ln.on{background:none;box-shadow:0 0 0 2px var(--hi),0 0 0 3px #111}
+.adding .pg{cursor:crosshair}.adding .ln{pointer-events:none}
+.pin{position:absolute;width:12px;height:12px;margin:-6px;border-radius:50%;background:var(--hi);border:2px solid #111;pointer-events:none}
+</style>
+<main id="pages"></main>
+<style>
+#ed{position:fixed;z-index:9;left:0;right:0;bottom:0;background:var(--bar);border-top:3px solid var(--hi);padding:12px 16px max(12px,env(safe-area-inset-bottom,0px));box-shadow:0 -4px 20px #0003}
+#ed>div{max-width:860px;margin:0 auto}
+#txt{display:block;width:100%;height:76px;resize:none;background:var(--field);border:1px solid var(--line);border-radius:6px;padding:10px 12px;font-size:18px;line-height:1.5}
+.row{display:flex;gap:6px;margin-top:8px;align-items:center;overflow-x:auto;scrollbar-width:none;padding:3px}.row>*{flex:none}
+.grp{display:flex}.grp button{border-radius:0;margin-left:-1px;padding:0 12px}.grp button:first-child{border-radius:6px 0 0 6px}.grp button:last-child{border-radius:0 6px 6px 0}
+#size{width:62px;min-height:44px;text-align:center;border:1px solid var(--line);background:var(--bar);margin-left:-1px}
+.sw{width:44px;padding:0;display:grid;place-items:center}.sw i{width:22px;height:22px;border-radius:50%;border:1px solid var(--line)}
+#pick{width:44px;height:44px;padding:4px;border:1px solid var(--line);border-radius:6px;background:var(--bar)}
+#hint{font-size:14px;color:var(--soft);margin-top:4px;min-height:21px}
+.end{display:flex;gap:8px;margin-top:6px}.end .main{margin-left:auto;min-width:110px}
+#pw{border:0;border-radius:8px;background:var(--bar);color:var(--ink);padding:20px;width:min(360px,calc(100% - 32px))}#pw::backdrop{background:#0008}
+#pw input{width:100%;min-height:44px;margin:12px 0;padding:0 12px;border:1px solid var(--line);border-radius:6px;background:var(--field)}
+footer{position:relative;text-align:center;font-size:13px;color:var(--soft);padding:0 16px 24px}footer a{color:inherit}
+</style>
+<section id="ed" hidden aria-label="Edit text"><div>
+  <textarea id="txt" dir="rtl" aria-label="Text" spellcheck="false" autocapitalize="off"></textarea>
+  <div class="row">
+    <button id="bold" aria-pressed="false" aria-label="Bold"><b>B</b></button>
+    <div class="grp"><button id="minus" aria-label="Smaller">−</button><input id="size" inputmode="decimal" aria-label="Font size"><button id="plus" aria-label="Larger">+</button></div>
+    <select id="font" aria-label="Font"></select>
+    <div class="grp" id="dir"><button data-v="rtl">Right to left</button><button data-v="ltr">Left to right</button></div>
+    <div class="grp" id="align"><button data-v="right">Right</button><button data-v="center">Center</button><button data-v="left">Left</button><button data-v="justify">Justify</button></div>
+    <div id="cols" class="grp"></div><input type="color" id="pick" aria-label="Custom color">
+  </div>
+  <div id="hint" role="status"></div>
+  <div class="end"><button id="del">Delete line</button><button id="cancel">Cancel</button><button id="done" class="main">Done</button></div>
+</div></section>
+<dialog id="pw"><form method="dialog"><b>This PDF is locked</b><div id="pwmsg">Enter its password to open it here.</div><input type="password" id="pass" aria-label="PDF password" autocomplete="off"><button class="main" value="ok">Open</button> <button value="no" type="button" id="pwno">Cancel</button></form></dialog>
+<footer>Your PDF stays on this device. Built with <a href="https://github.com/ArtifexSoftware/mupdf.js">MuPDF.js</a> (AGPL) and open fonts.</footer>
+<script type="module">
+import bidiFactory from './vendor/bidi.js'
+import { createEngine, guessDir, FONTS } from './engine.js'
+const $ = id => document.getElementById(id), note = t => { $('note').textContent = t; $('note').hidden = !t }
+const TIP = 'Tap any line to edit it.'
+let E, name = '', pages = [], cur = null, zoom = 1, nUndo = 0, nRedo = 0, adding = false, locked = false
+
+// ---------- small browser store so a reload does not lose the open file ----------
+const idb = fn => new Promise((ok, no) => { const r = indexedDB.open('hebrew-pdf', 1); r.onupgradeneeded = () => r.result.createObjectStore('f'); r.onerror = () => no(r.error)
+  r.onsuccess = () => { const t = r.result.transaction('f', 'readwrite'), q = fn(t.objectStore('f')); t.oncomplete = () => { ok(q.result); r.result.close() }; t.onerror = () => no(t.error) } })
+let keepT; const keep = () => { clearTimeout(keepT); keepT = setTimeout(() => { if (!cur) idb(s => s.put({ name, bytes: E.save() }, 'last')).catch(() => {}) }, 900) }
+
+// ---------- pages ----------
+const seen = new IntersectionObserver(es => es.forEach(e => { const p = pages[e.target.dataset.i]; if (p) { p.vis = e.isIntersecting; if (p.vis && p.dirty) draw(p) } }), { rootMargin: '600px' })
+function build() {
+  seen.disconnect(); $('pages').replaceChildren(); pages = []
+  for (let i = 0; i < E.count(); i++) {
+    const b = E.bounds(i), el = document.createElement('div'), cv = document.createElement('canvas'), ov = document.createElement('div')
+    el.className = 'pg'; el.dataset.i = i; el.style.aspectRatio = `${b[2] - b[0]}/${b[3] - b[1]}`; el.append(cv, ov); $('pages').append(el)
+    const p = { i, b, el, cv, ov, dirty: true, vis: false, lines: null }; pages.push(p)
+    el.addEventListener('click', e => { if (adding) place(p, e); else if (e.detail) nearest(p, e) }); seen.observe(el)
+  }
+}
+function draw(p, lines = true) {
+  const w = p.el.clientWidth || 360, s = Math.min(3, w * Math.min(devicePixelRatio || 1, 2.5) / (p.b[2] - p.b[0]))
+  const r = E.render(p.i, s); p.cv.width = r.w; p.cv.height = r.h
+  p.cv.getContext('2d').putImageData(new ImageData(r.px, r.w, r.h), 0, 0); p.dirty = false
+  if (lines) boxes(p)
+}
+function pos(el, p, x0, y0, x1, y1) {
+  const W = p.b[2] - p.b[0], H = p.b[3] - p.b[1]
+  Object.assign(el.style, { left: (x0 - p.b[0]) / W * 100 + '%', top: (y0 - p.b[1]) / H * 100 + '%', width: (x1 - x0) / W * 100 + '%', height: (y1 - y0) / H * 100 + '%' })
+}
+function boxes(p) {
+  p.lines = E.readLines(p.i)
+  p.ov.replaceChildren(...p.lines.map(l => {
+    const b = document.createElement('button'); b.className = 'ln'; b.setAttribute('aria-label', 'Edit: ' + l.text)
+    pos(b, p, l.x0, l.y - l.size * 0.85, l.x1, l.y + l.size * 0.25); b.onclick = e => { if (!e.detail && !adding) edit(p, l, b) } /* keyboard */; return b
+  }))
+}
+// small print is hard to hit with a finger, so a tap picks the closest line
+function nearest(p, e) {
+  let best, bd = 16
+  for (const b of p.ov.children) { const r = b.getBoundingClientRect(), d = Math.hypot(Math.max(r.left - e.clientX, 0, e.clientX - r.right), Math.max(r.top - e.clientY, 0, e.clientY - r.bottom)); if (d < bd) { bd = d; best = b } }
+  if (best) edit(p, p.lines[[...p.ov.children].indexOf(best)], best); else if (cur) finish(true)
+}
+const redraw = () => { for (const p of pages) { p.dirty = true; if (p.vis) draw(p) } }
+function bar() { $('undo').disabled = !nUndo || !!cur; $('redo').disabled = !nRedo || !!cur; $('add').setAttribute('aria-pressed', adding); document.body.classList.toggle('adding', adding); document.body.classList.toggle('editing', !!cur) }
+
+// ---------- editing ----------
+const COLS = [['As is', null], ['Black', [0, 0, 0]], ['Blue', [0.05, 0.2, 0.75]], ['Red', [0.8, 0, 0]]]
+$('cols').innerHTML = COLS.map((c, i) => `<button class="sw" data-i="${i}" aria-label="${c[0]}"><i></i></button>`).join('')
+const css = c => `rgb(${(c || [0, 0, 0]).map(v => Math.round(v * 255))})`
+function show() {
+  const { ed, line } = cur
+  $('txt').dir = ed.dir; $('bold').setAttribute('aria-pressed', ed.bold); if (document.activeElement !== $('size')) $('size').value = +ed.size.toFixed(1); $('font').value = ed.font
+  for (const g of ['dir', 'align']) for (const b of $(g).children) b.setAttribute('aria-pressed', b.dataset.v === ed[g])
+  $('align').lastElementChild.hidden = !line
+  ;[...$('cols').children].forEach((b, i) => { const c = COLS[i][1]; b.hidden = !i && !line; b.firstChild.style.background = css(c || line?.col); b.setAttribute('aria-pressed', JSON.stringify(c) === JSON.stringify(ed.color)) })
+}
+function start(p, line, ed, mark) {
+  cur = { p, line, ed, mark, applied: false, first: JSON.stringify(ed), autoDir: true }
+  $('font').innerHTML = (line ? '<option value="">Original font</option>' : '') + Object.entries(FONTS).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')
+  $('txt').value = ed.text; $('del').hidden = !line; $('ed').hidden = false; $('hint').textContent = line ? '' : 'Tap elsewhere on the page to move it.'
+  show(); bar(); $('txt').focus({ preventScroll: true })
+  setTimeout(() => { if (cur) { const r = mark.getBoundingClientRect(), v = visualViewport?.height || innerHeight, top = $('ed').getBoundingClientRect().top; const hd = innerWidth > 620 ? 80 : 16; if (r.top < hd || r.bottom > Math.min(top, v) - 20) scrollBy({ top: r.top - hd - 20, behavior: 'smooth' }) } }, 350)
+}
+function edit(p, l, b) {
+  if (cur && !finish(true)) return
+  if (!b.isConnected) { l = p.lines.find(x => x.text === l.text && Math.abs(x.y - l.y) < 1); if (!l) return; b = p.ov.children[p.lines.indexOf(l)] }
+  b.classList.add('on')
+  start(p, l, { text: l.text, dir: l.dir, align: l.align, size: l.size, bold: l.bold, color: null, font: '' }, b)
+}
+function place(p, e) {
+  const r = p.cv.getBoundingClientRect(), x = p.b[0] + (e.clientX - r.left) / r.width * (p.b[2] - p.b[0]), y = p.b[1] + (e.clientY - r.top) / r.height * (p.b[3] - p.b[1])
+  if (cur?.line) return
+  if (cur && cur.p === p) { Object.assign(cur.ed, { x, y }); cur.mark.style.left = (e.clientX - r.left) / r.width * 100 + '%'; cur.mark.style.top = (e.clientY - r.top) / r.height * 100 + '%'; return preview() }
+  if (cur) finish(true)
+  adding = true
+  if (!p.lines) boxes(p)
+  const sizes = p.lines.map(l => l.size).sort((a, b) => a - b), dot = document.createElement('div'); dot.className = 'pin'
+  dot.style.left = (e.clientX - r.left) / r.width * 100 + '%'; dot.style.top = (e.clientY - r.top) / r.height * 100 + '%'; p.el.append(dot)
+  start(p, null, { pno: p.i, text: '', dir: 'rtl', align: 'right', size: sizes[sizes.length >> 1] || 12, bold: false, color: [0, 0, 0], font: p.lines[0] ? E.pickFont(p.lines[0]) : 'arimo', x, y }, dot)
+}
+let pt
+function preview() { clearTimeout(pt); pt = setTimeout(run, 160) }
+function run() {
+  clearTimeout(pt); if (!cur) return true
+  const c = cur
+  try {
+    if (c.applied) { E.undo(); c.applied = false }
+    let info = null
+    if (JSON.stringify(c.ed) !== c.first && (c.line || c.ed.text.trim())) { info = E.apply(c.line, c.ed); c.applied = true }
+    draw(c.p, false)
+    $('hint').textContent = !info ? '' : !c.ed.text.trim() ? 'This line will be removed.' : info.squeezed < 0.995 ? 'Tightened to fit the space on the page.' : c.line && !c.ed.font && !info.kept ? 'The PDF’s own font lacks some of these letters, so a similar font fills in.' : c.line ? '' : 'Tap elsewhere on the page to move it.'
+    return true
+  } catch (e) { console.error(e); $('hint').textContent = 'That change could not be applied. Try different text or another font.'; draw(c.p, false); return false }
+}
+function finish(ok) {
+  if (ok && !run()) return false
+  clearTimeout(pt); const c = cur; if (!c) return true
+  if (!ok && c.applied) { E.undo(); c.applied = false }
+  if (c.applied) { nUndo++; nRedo = 0; note('') }
+  else if (E.canRedo() && ok === false) nRedo = 0
+  if (!c.line) c.mark.remove()
+  cur = null; adding = false; $('ed').hidden = true; $('txt').blur(); draw(c.p); bar(); if (c.applied) keep()
+  return true
+}
+const set = (k, v) => { if (cur) { cur.ed[k] = v; show(); preview() } }
+$('txt').oninput = () => { cur.ed.text = $('txt').value; if (cur.autoDir) { const d = guessDir(cur.ed.text, cur.ed.dir); if (d !== cur.ed.dir) { cur.ed.dir = d; if (!cur.line) cur.ed.align = d === 'rtl' ? 'right' : 'left' } } show(); preview() }
+$('bold').onclick = () => set('bold', !cur.ed.bold)
+$('minus').onclick = () => set('size', Math.max(4, cur.ed.size - 1)); $('plus').onclick = () => set('size', Math.min(200, cur.ed.size + 1))
+$('size').onchange = () => { const v = parseFloat($('size').value); $('size').blur(); set('size', v >= 4 && v <= 200 ? v : cur.ed.size) }
+$('font').onchange = () => set('font', $('font').value)
+$('dir').onclick = e => { const v = e.target.dataset.v; if (v) { cur.autoDir = false; set('dir', v) } }
+$('align').onclick = e => { const v = e.target.dataset.v; if (v) set('align', v) }
+$('cols').onclick = e => { const b = e.target.closest('button'); if (b) set('color', COLS[b.dataset.i][1]) }
+$('pick').oninput = () => { const h = $('pick').value; set('color', [1, 3, 5].map(i => parseInt(h.substr(i, 2), 16) / 255)) }
+$('del').onclick = () => { cur.ed.text = ''; finish(true) }
+$('cancel').onclick = () => finish(false); $('done').onclick = () => finish(true)
+addEventListener('keydown', e => { if (!cur) return; if (e.key === 'Escape') finish(false); if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) finish(true) })
+// keep the panel above the phone keyboard
+const vv = window.visualViewport, lift = () => { $('ed').style.bottom = Math.max(0, innerHeight - vv.height - vv.offsetTop) + 'px' }
+vv?.addEventListener('resize', lift); vv?.addEventListener('scroll', lift)
+
+// ---------- toolbar ----------
+$('undo').onclick = () => { E.undo(); nUndo--; nRedo++; redraw(); bar(); keep() }
+$('redo').onclick = () => { E.redo(); nUndo++; nRedo--; redraw(); bar(); keep() }
+$('add').onclick = () => { if (cur) finish(true); else { adding = !adding; bar(); note(adding ? 'Tap the page where the text should start.' : TIP) } }
+$('zoom').onclick = () => { zoom = zoom === 1 ? 1.5 : zoom === 1.5 ? 2.2 : 1; $('zoom').textContent = Math.round(zoom * 100) + '%'; $('pages').style.setProperty('--z', zoom); requestAnimationFrame(redraw) }
+$('open').onclick = () => { if (cur) finish(true); $('file').click() }
+$('file').onchange = () => { const f = $('file').files[0]; $('file').value = ''; if (f) load(f) }
+addEventListener('dragover', e => e.preventDefault()); addEventListener('drop', e => { e.preventDefault(); const f = e.dataTransfer.files[0]; if (f && E) load(f) })
+const askPw = msg => new Promise(ok => { $('pwmsg').textContent = msg; $('pass').value = ''; $('pw').onclose = () => { const v = $('pw').returnValue === 'ok' ? $('pass').value : null; $('pass').value = ''; ok(v) }; $('pw').returnValue = ''; $('pwno').onclick = () => $('pw').close('no'); $('pw').showModal() })
+async function load(f) {
+  note('Opening…'); await new Promise(r => setTimeout(r, 30))
+  try {
+    const bytes = new Uint8Array(await f.arrayBuffer()); let st = E.open(bytes); locked = st === 'password'
+    while (st !== 'ok') { const pw = await askPw(st === 'wrong' ? 'That password did not work. Try again.' : 'Enter its password to open it here.'); if (pw === null) return note('The locked PDF was not opened.'); st = E.open(bytes, pw) }
+    ready(f.name)
+    note(!pages.some(p => p.i < 5 && E.readLines(p.i).length) ? 'No editable text found. This looks like a scan or a sideways page. You can still add text on top.' : locked ? TIP + ' The saved copy will not have a password.' : TIP)
+    keep()
+  } catch (e) { console.error(e); note('This file could not be opened as a PDF.') }
+}
+function ready(n) { cur = null; adding = false; nUndo = nRedo = 0; name = n; $('name').textContent = n; $('ed').hidden = true; build(); for (const b of ['open', 'add', 'zoom', 'save']) $(b).disabled = false; bar(); scrollTo(0, 0) }
+$('save').onclick = async () => {
+  if (cur && !finish(true)) return
+  let data; try { data = new Blob([E.save()], { type: 'application/pdf' }) } catch (e) { console.error(e); return note('The PDF could not be saved. Undo the last change and try again.') }
+  const filename = name.replace(/\.pdf$/i, '') + ' - edited.pdf', dl = await window.claude?.use?.('downloads')
+  if (!dl) { // ordinary website: let the browser download it
+    const a = document.createElement('a'); a.href = URL.createObjectURL(data); a.download = filename; document.body.append(a); a.click(); a.remove()
+    setTimeout(() => URL.revokeObjectURL(a.href), 60000); return note('Saved as ' + filename)
+  }
+  try { await dl.save({ filename, data }); note('Saved as ' + filename) } catch (e) { console.warn(e); note('The PDF was not saved. Press Save PDF to try again.') }
+}
+
+// ---------- sample, drawn by the editor itself ----------
+function sample() {
+  E.blank(595, 780)
+  const t = (text, x, y, size = 13, o = {}) => E.apply(null, { pno: 0, text, x, y, size, dir: guessDir(text), align: 'right', bold: false, color: [0.07, 0.07, 0.07], font: 'heebo', ...o })
+  t('הצעת מחיר', 535, 92, 40, { bold: true }); t('מסמך לדוגמה (לא אמיתי)', 535, 122, 13, { color: [0.4, 0.4, 0.4] })
+  t('תאריך: 12/05/2026', 60, 92, 13, { align: 'left' }); t('מספר: 1048', 60, 114, 13, { align: 'left' })
+  t('לכבוד: סטודיו אורן בע"מ', 535, 184, 15, { bold: true }); t('טלפון 03-555-0142, מייל office@example.com', 535, 208)
+  ;[['פריט', 'כמות', 'מחיר'], ['עיצוב אתר (Landing page)', '1', '3,200 ₪'], ['צילום מוצרים', '12', '1,450.50 ₪'], ['אחסון ל-12 חודשים', '1', '600 ₪']].forEach((r, i) => [535, 260, 130].forEach((x, k) => t(r[k], x, 270 + i * 34, 14, { bold: !i })))
+  t('סה"כ לתשלום: 5,250.50 ₪ (כולל מע"מ)', 535, 430, 20, { bold: true })
+  t('ההצעה בתוקף ל-30 יום. 50% מקדמה עם אישור ההזמנה,', 535, 490); t('והיתרה בסיום העבודה. נשמח לענות על כל שאלה!', 535, 512)
+  E.open(E.save()); ready('Sample.pdf')
+}
+
+// ---------- start ----------
+async function bytes(url, onp) {
+  const r = await fetch(url); if (!r.ok) throw new Error(url + ' ' + r.status)
+  if (!onp || !r.body) return r.arrayBuffer()
+  const rd = r.body.getReader(), parts = []; let n = 0
+  for (;;) { const { done, value } = await rd.read(); if (done) break; parts.push(value); n += value.length; onp(n) }
+  return new Blob(parts).arrayBuffer()
+}
+try {
+  const keys = Object.keys(FONTS).flatMap(k => [k + '-400', k + '-700']), TOTAL = 10416688
+  const [wasm, marks, ...fd] = await Promise.all([
+    bytes('./vendor/mupdf-wasm.wasm', n => { $('bar').firstElementChild.style.width = Math.min(100, n / TOTAL * 100) + '%'; note(`Loading the editor… ${(n / 1e6).toFixed(1)} of ${(TOTAL / 1e6).toFixed(1)} MB`) }),
+    fetch('./fonts/marks.json').then(r => r.json()), ...keys.map(k => bytes(`./fonts/${k}.ttf`))])
+  globalThis.$libmupdf_wasm_Module = { wasmBinary: wasm }
+  const mupdf = await import('./vendor/mupdf.js')
+  E = createEngine(mupdf, bidiFactory(), Object.fromEntries(keys.map((k, i) => [k, new Uint8Array(fd[i])])), marks)
+  $('bar').hidden = true
+  const last = await idb(s => s.get('last')).catch(() => null)
+  let ok = false
+  if (last) try { ok = E.open(last.bytes) === 'ok'; if (ok) { ready(last.name); note('Your last file is still open. ' + TIP) } } catch { ok = false }
+  if (!ok) { sample(); note('This is a sample. ' + TIP + ' Or open your own PDF.') }
+} catch (e) { console.error(e); $('bar').hidden = true; note('The editor could not load. Check your connection and reload the page.') }
+</script>
+</body></html>
