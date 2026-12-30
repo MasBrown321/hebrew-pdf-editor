@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
 <title>Hebrew PDF editor</title>
-<meta name="claude:search" content="A PDF text editor that handles Hebrew and mixed Hebrew-English lines correctly. Open a PDF, tap a line, retype it, add new text, undo, and save the edited file. White pages on a grey desk with a yellow highlight on the line being edited. Also known as a right-to-left PDF editor.">
+<meta name="claude:search" content="A PDF text editor that handles Hebrew and mixed Hebrew-English lines correctly. Open a PDF, a scan or a photo, tap a line, retype it, add new text, undo, and save the edited file. Words in pictures are recognised in Hebrew and English. White pages on a grey desk with a yellow highlight on the line being edited. Also known as a right-to-left PDF editor.">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Heebo:wght@400;500;700&display=swap">
 <style>
@@ -23,21 +23,23 @@ h1{font-size:18px;font-weight:700;margin:0;flex:1 1 180px;overflow:hidden;text-o
 @media(max-width:620px){h1{flex-basis:120px}.tools{order:3;width:100%}.tools button:not(.ic){flex:1 1 auto;padding:0 8px}.editing header{position:static}}
 #note{margin:0;padding:10px 16px;font-size:15px;text-align:center;color:var(--soft)}
 #bar{height:6px;max-width:320px;margin:0 auto;background:var(--line);border-radius:3px;overflow:hidden}#bar i{display:block;height:100%;width:0;background:var(--hi)}
+#scan{text-align:center;padding:0 16px 12px}
 </style>
 <header>
   <h1 id="name" dir="auto">Hebrew PDF editor</h1>
   <div class="tools">
-    <button id="open" disabled>Open PDF</button>
+    <button id="open" disabled>Open file</button>
     <button id="add" aria-pressed="false" disabled>Add text</button>
     <button id="undo" class="ic" aria-label="Undo" disabled>↶</button>
     <button id="redo" class="ic" aria-label="Redo" disabled>↷</button>
     <button id="zoom" aria-label="Zoom" disabled>100%</button>
   </div>
-  <button id="save" class="main" disabled>Save PDF</button>
+  <button id="save" class="main" disabled>Save</button>
 </header>
 <p id="note" role="status">Loading the editor…</p>
 <div id="bar"><i></i></div>
-<input type="file" id="file" accept="application/pdf,.pdf" hidden>
+<div id="scan" hidden><button id="read" class="main">Read the text in this scan</button></div>
+<input type="file" id="file" accept="application/pdf,.pdf,image/*" multiple hidden>
 <style>
 #pages{overflow-x:auto;padding:4px 16px 60vh}
 .pg{position:relative;margin:0 auto 20px;background:#fff;box-shadow:0 2px 10px #0003;width:calc(min(860px,100%)*var(--z,1))}
@@ -60,7 +62,7 @@ h1{font-size:18px;font-weight:700;margin:0;flex:1 1 180px;overflow:hidden;text-o
 #pick{width:44px;height:44px;padding:4px;border:1px solid var(--line);border-radius:6px;background:var(--bar)}
 #hint{font-size:14px;color:var(--soft);margin-top:4px;min-height:21px}
 .end{display:flex;gap:8px;margin-top:6px}.end .main{margin-left:auto;min-width:110px}
-#pw{border:0;border-radius:8px;background:var(--bar);color:var(--ink);padding:20px;width:min(360px,calc(100% - 32px))}#pw::backdrop{background:#0008}
+#pw,#as{border:0;border-radius:8px;background:var(--bar);color:var(--ink);padding:20px;width:min(360px,calc(100% - 32px))}#pw::backdrop,#as::backdrop{background:#0008}
 #pw input{width:100%;min-height:44px;margin:12px 0;padding:0 12px;border:1px solid var(--line);border-radius:6px;background:var(--field)}
 footer{position:relative;text-align:center;font-size:13px;color:var(--soft);padding:0 16px 24px}footer a{color:inherit}
 </style>
@@ -78,18 +80,20 @@ footer{position:relative;text-align:center;font-size:13px;color:var(--soft);padd
   <div class="end"><button id="del">Delete line</button><button id="cancel">Cancel</button><button id="done" class="main">Done</button></div>
 </div></section>
 <dialog id="pw"><form method="dialog"><b>This PDF is locked</b><div id="pwmsg">Enter its password to open it here.</div><input type="password" id="pass" aria-label="PDF password" autocomplete="off"><button class="main" value="ok">Open</button> <button value="no" type="button" id="pwno">Cancel</button></form></dialog>
-<footer>Your PDF stays on this device. Built with <a href="https://github.com/ArtifexSoftware/mupdf.js">MuPDF.js</a> (AGPL) and open fonts.</footer>
+<dialog id="as" class="dlg"><form method="dialog"><b>Save as</b><div class="end"><button value="pdf" class="main">PDF</button><button value="pic">Picture</button><button value="">Cancel</button></div></form></dialog>
+<footer>Your files stay on this device. Built with <a href="https://github.com/ArtifexSoftware/mupdf.js">MuPDF.js</a> (AGPL), Tesseract and open fonts.</footer>
 <script type="module">
 import bidiFactory from './vendor/bidi.js'
 import { createEngine, guessDir, FONTS } from './engine.js'
+import { readPicture } from './ocr.js'
 const $ = id => document.getElementById(id), note = t => { $('note').textContent = t; $('note').hidden = !t }
 const TIP = 'Tap any line to edit it.'
-let E, name = '', pages = [], cur = null, zoom = 1, nUndo = 0, nRedo = 0, adding = false, locked = false
+let E, name = '', pages = [], cur = null, zoom = 1, nUndo = 0, nRedo = 0, adding = false, locked = false, pic = '', busy = false // pic: 'png' or 'jpg' when the file came from a picture
 
 // ---------- small browser store so a reload does not lose the open file ----------
 const idb = fn => new Promise((ok, no) => { const r = indexedDB.open('hebrew-pdf', 1); r.onupgradeneeded = () => r.result.createObjectStore('f'); r.onerror = () => no(r.error)
   r.onsuccess = () => { const t = r.result.transaction('f', 'readwrite'), q = fn(t.objectStore('f')); t.oncomplete = () => { ok(q.result); r.result.close() }; t.onerror = () => no(t.error) } })
-let keepT; const keep = () => { clearTimeout(keepT); keepT = setTimeout(() => { if (!cur) idb(s => s.put({ name, bytes: E.save() }, 'last')).catch(() => {}) }, 900) }
+let keepT; const keep = () => { clearTimeout(keepT); keepT = setTimeout(() => { if (!cur) idb(s => s.put({ name, pic, bytes: E.save() }, 'last')).catch(() => {}) }, 900) }
 
 // ---------- pages ----------
 const seen = new IntersectionObserver(es => es.forEach(e => { const p = pages[e.target.dataset.i]; if (p) { p.vis = e.isIntersecting; if (p.vis && p.dirty) draw(p) } }), { rootMargin: '600px' })
@@ -173,7 +177,7 @@ function run() {
     let info = null
     if (JSON.stringify(c.ed) !== c.first && (c.line || c.ed.text.trim())) { info = E.apply(c.line, c.ed); c.applied = true }
     draw(c.p, false)
-    $('hint').textContent = !info ? '' : !c.ed.text.trim() ? 'This line will be removed.' : info.squeezed < 0.995 ? 'Tightened to fit the space on the page.' : c.line && !c.ed.font && !info.kept ? 'The PDF’s own font lacks some of these letters, so a similar font fills in.' : c.line ? '' : 'Tap elsewhere on the page to move it.'
+    $('hint').textContent = !info ? '' : !c.ed.text.trim() ? 'This line will be removed.' : info.squeezed < 0.995 ? 'Tightened to fit the space on the page.' : c.line && !c.ed.font && !info.kept ? 'The PDF’s own font lacks some of these letters, so a similar font fills in.' : info.picture ? 'The paper behind these words is repainted to match.' : c.line ? '' : 'Tap elsewhere on the page to move it.'
     return true
   } catch (e) { console.error(e); $('hint').textContent = 'That change could not be applied. Try different text or another font.'; draw(c.p, false); return false }
 }
@@ -209,35 +213,93 @@ $('undo').onclick = () => { E.undo(); nUndo--; nRedo++; redraw(); bar(); keep() 
 $('redo').onclick = () => { E.redo(); nUndo++; nRedo--; redraw(); bar(); keep() }
 $('add').onclick = () => { if (cur) finish(true); else { adding = !adding; bar(); note(adding ? 'Tap the page where the text should start.' : TIP) } }
 $('zoom').onclick = () => { zoom = zoom === 1 ? 1.5 : zoom === 1.5 ? 2.2 : 1; $('zoom').textContent = Math.round(zoom * 100) + '%'; $('pages').style.setProperty('--z', zoom); requestAnimationFrame(redraw) }
-$('open').onclick = () => { if (cur) finish(true); $('file').click() }
-$('file').onchange = () => { const f = $('file').files[0]; $('file').value = ''; if (f) load(f) }
-addEventListener('dragover', e => e.preventDefault()); addEventListener('drop', e => { e.preventDefault(); const f = e.dataTransfer.files[0]; if (f && E) load(f) })
+$('open').onclick = () => { if (busy) return; if (cur) finish(true); $('file').click() }
+$('file').onchange = () => { const f = [...$('file').files]; $('file').value = ''; if (f.length) load(f) }
+addEventListener('dragover', e => e.preventDefault()); addEventListener('drop', e => { e.preventDefault(); const f = [...e.dataTransfer.files]; if (f.length && E && !busy) { if (cur) finish(true); load(f) } })
 const askPw = msg => new Promise(ok => { $('pwmsg').textContent = msg; $('pass').value = ''; $('pw').onclose = () => { const v = $('pw').returnValue === 'ok' ? $('pass').value : null; $('pass').value = ''; ok(v) }; $('pw').returnValue = ''; $('pwno').onclick = () => $('pw').close('no'); $('pw').showModal() })
-async function load(f) {
-  note('Opening…'); await new Promise(r => setTimeout(r, 30))
+const isPic = f => /^image\//.test(f.type) || /\.(jpe?g|png|webp|heic|heif|gif|bmp)$/i.test(f.name)
+const meter = v => { $('bar').hidden = v === null; $('bar').firstElementChild.style.width = (v || 0) * 100 + '%' }
+const hold = on => { busy = on; for (const b of ['open', 'add', 'save', 'zoom', 'read']) $(b).disabled = on; $('pages').inert = on; if (!on) bar(); else $('undo').disabled = $('redo').disabled = true }
+// words found in a picture, from its pixels to page units
+const toPage = (lines, k) => lines.map(l => ({ y: l.y * k, bold: l.stroke > 0.23, words: l.words.map(w => ({ text: w.text, x0: w.x0 * k, x1: w.x1 * k, h: (w.y1 - w.y0) * k })) }))
+async function loadPictures(files) {
+  const pics = []
+  hold(true); $('scan').hidden = true
+  try {
+    for (const [i, f] of files.entries()) {
+      const say = v => { meter((i + v) / files.length); note(v ? 'Reading the words in the picture…' : 'Getting the text reader ready. The first time takes longer.') }
+      say(0)
+      const bmp = await createImageBitmap(f, { imageOrientation: 'from-image' }), k = Math.min(1, 3000 / Math.max(bmp.width, bmp.height))
+      let c = document.createElement('canvas'); c.width = Math.round(bmp.width * k); c.height = Math.round(bmp.height * k)
+      const x = c.getContext('2d', { willReadFrequently: true }); x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height); x.drawImage(bmp, 0, 0, c.width, c.height); bmp.close()
+      let lines = null
+      try { const r = await readPicture(c, { straighten: true, progress: say }); c = r.canvas; lines = r.lines } catch (e) { console.error(e) }
+      const png = /png$/i.test(f.type || f.name), blob = await new Promise(ok => c.toBlob(ok, png ? 'image/png' : 'image/jpeg', 0.93))
+      pics.push({ bytes: new Uint8Array(await blob.arrayBuffer()), w: c.width, h: c.height, lines, png })
+    }
+    E.fromPictures(pics)
+    pics.forEach((p, i) => { if (p.lines?.length) { const b = E.bounds(i); E.addWords(i, toPage(p.lines, (b[2] - b[0]) / p.w)) } })
+    pic = pics.length === 1 ? (pics[0].png ? 'png' : 'jpg') : ''; locked = false; hold(false); ready(files[0].name)
+    note(pics.some(p => !p.lines) ? 'The text reader could not run here. You can still add text on top.' : pics.every(p => !p.lines.length) ? 'No words were found in this picture. You can still add text on top.' : TIP + ' Check numbers and names, since reading a picture can get letters wrong.')
+    keep()
+  } catch (e) { console.error(e); hold(false); note('This picture could not be opened. Try a JPG or PNG.') }
+  meter(null)
+}
+$('read').onclick = async () => {
+  if (busy || cur && !finish(true)) return
+  hold(true); let got = 0
+  try {
+    const todo = pages.filter(p => !E.readLines(p.i).length)
+    for (const [i, p] of todo.entries()) {
+      note(`Reading page ${p.i + 1}. The first time takes longer.`); meter(i / todo.length)
+      const w = p.b[2] - p.b[0], r = E.render(p.i, Math.min(4, 2000 / w)), c = document.createElement('canvas'); c.width = r.w; c.height = r.h
+      c.getContext('2d', { willReadFrequently: true }).putImageData(new ImageData(r.px, r.w, r.h), 0, 0)
+      const { lines } = await readPicture(c, { progress: v => meter((i + v) / todo.length) })
+      const rows = toPage(lines, w / r.w); for (const l of rows) { l.y += p.b[1]; for (const q of l.words) { q.x0 += p.b[0]; q.x1 += p.b[0] } }
+      if (rows.length) { E.addWords(p.i, rows); if (nUndo) nUndo++; nRedo = 0; got++ }
+    }
+    $('scan').hidden = true; note(got ? TIP + ' Check numbers and names, since reading a scan can get letters wrong.' : 'No words were found in this scan. You can still add text on top.')
+  } catch (e) { console.error(e); note('The text reader could not run here. You can still add text on top.') }
+  hold(false); meter(null); redraw(); keep()
+}
+async function load(files) {
+  files = [files].flat(); const pictures = files.filter(isPic)
+  if (pictures.length) return loadPictures(pictures)
+  const f = files[0]
+  note('Opening…'); $('scan').hidden = true; await new Promise(r => setTimeout(r, 30))
   try {
     const bytes = new Uint8Array(await f.arrayBuffer()); let st = E.open(bytes); locked = st === 'password'
     while (st !== 'ok') { const pw = await askPw(st === 'wrong' ? 'That password did not work. Try again.' : 'Enter its password to open it here.'); if (pw === null) return note('The locked PDF was not opened.'); st = E.open(bytes, pw) }
-    ready(f.name)
-    note(!pages.some(p => p.i < 5 && E.readLines(p.i).length) ? 'No editable text found. This looks like a scan or a sideways page. You can still add text on top.' : locked ? TIP + ' The saved copy will not have a password.' : TIP)
+    pic = ''; ready(f.name)
+    const scan = pages.slice(0, 20).some(p => !E.readLines(p.i).length); $('scan').hidden = !scan
+    note(scan ? 'Some pages look scanned, so their words can’t be tapped yet.' : locked ? TIP + ' The saved copy will not have a password.' : TIP)
     keep()
   } catch (e) { console.error(e); note('This file could not be opened as a PDF.') }
 }
 function ready(n) { cur = null; adding = false; nUndo = nRedo = 0; name = n; $('name').textContent = n; $('ed').hidden = true; build(); for (const b of ['open', 'add', 'zoom', 'save']) $(b).disabled = false; bar(); scrollTo(0, 0) }
+const askAs = () => new Promise(ok => { $('as').returnValue = ''; $('as').onclose = () => ok($('as').returnValue); $('as').showModal() })
 $('save').onclick = async () => {
-  if (cur && !finish(true)) return
-  let data; try { data = new Blob([E.save()], { type: 'application/pdf' }) } catch (e) { console.error(e); return note('The PDF could not be saved. Undo the last change and try again.') }
-  const filename = name.replace(/\.pdf$/i, '') + ' - edited.pdf', native = window.webkit?.messageHandlers?.savePDF
+  if (busy || cur && !finish(true)) return
+  const as = pic ? await askAs() : 'pdf'; if (!as) return
+  let data
+  try {
+    if (as === 'pdf') data = new Blob([E.save()], { type: 'application/pdf' })
+    else {
+      const b = pages[0].b, r = E.render(0, Math.min(5, 3000 / Math.max(b[2] - b[0], b[3] - b[1]))), c = document.createElement('canvas'); c.width = r.w; c.height = r.h
+      c.getContext('2d').putImageData(new ImageData(r.px, r.w, r.h), 0, 0); data = await new Promise(ok => c.toBlob(ok, pic === 'png' ? 'image/png' : 'image/jpeg', 0.93))
+    }
+  } catch (e) { console.error(e); return note('The file could not be saved. Undo the last change and try again.') }
+  const filename = name.replace(/\.[a-z0-9]{2,4}$/i, '') + ' - edited.' + (as === 'pdf' ? 'pdf' : pic), native = window.webkit?.messageHandlers?.savePDF
   if (native) { // iPhone app: hand the file to the share sheet
     const url = await new Promise((ok, no) => { const f = new FileReader(); f.onload = () => ok(f.result); f.onerror = no; f.readAsDataURL(data) })
-    native.postMessage({ name: filename, data: url.slice(url.indexOf(',') + 1) }); return note('Choose where to save the PDF.')
+    native.postMessage({ name: filename, data: url.slice(url.indexOf(',') + 1) }); return note('Choose where to save the file.')
   }
-  const dl = await window.claude?.use?.('downloads')
+  const dl = window.claude?.use ? await window.claude.use('downloads') : null
   if (!dl) { // ordinary website: let the browser download it
     const a = document.createElement('a'); a.href = URL.createObjectURL(data); a.download = filename; document.body.append(a); a.click(); a.remove()
     setTimeout(() => URL.revokeObjectURL(a.href), 60000); return note('Saved as ' + filename)
   }
-  try { await dl.save({ filename, data }); note('Saved as ' + filename) } catch (e) { console.warn(e); note('The PDF was not saved. Press Save PDF to try again.') }
+  try { await dl.save({ filename, data }); note('Saved as ' + filename) } catch (e) { console.warn(e); note('The file was not saved. Press Save to try again.') }
 }
 
 // ---------- sample, drawn by the editor itself ----------
@@ -272,8 +334,8 @@ try {
   $('bar').hidden = true
   const last = await idb(s => s.get('last')).catch(() => null)
   let ok = false
-  if (last) try { ok = E.open(last.bytes) === 'ok'; if (ok) { ready(last.name); note('Your last file is still open. ' + TIP) } } catch { ok = false }
-  if (!ok) { sample(); note('This is a sample. ' + TIP + ' Or open your own PDF.') }
+  if (last) try { ok = E.open(last.bytes) === 'ok'; if (ok) { pic = last.pic || ''; ready(last.name); note('Your last file is still open. ' + TIP) } } catch { ok = false }
+  if (!ok) { sample(); note('This is a sample. ' + TIP + ' Or open your own PDF or picture.') }
   // iPhone app: a PDF opened from Files or Mail
   window.openIncoming = async () => {
     const n = window.incoming; if (!n) return

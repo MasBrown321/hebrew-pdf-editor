@@ -363,6 +363,86 @@ export function createEngine(mupdf, bidi, fontData, marks) {
     return out
   }
 
+  // Paint for hiding words that are part of a picture: the paper around them, blended across, so shadows and tints survive.
+  function paper(pno, line) {
+    const S = 2, b = doc.loadPage(pno).getBounds(), pm = doc.loadPage(pno).toPixmap([S, 0, 0, S, 0, 0], mupdf.ColorSpace.DeviceRGB, false, true)
+    const W = pm.getWidth(), H = pm.getHeight(), st = pm.getStride(), d = pm.getPixels(), z = line.size * S
+    const cx = v => Math.max(0, Math.min(W - 1, Math.round(v))), cy = v => Math.max(0, Math.min(H - 1, Math.round(v)))
+    let x0 = cx((line.x0 - b[0]) * S), x1 = cx((line.x1 - b[0]) * S)
+    const base = (line.y - b[1]) * S, y0 = cy(base - z * 0.92), y1 = cy(base + z * 0.27)
+    const px = (x, y) => { const i = y * st + x * 3; return [d[i], d[i + 1], d[i + 2]] }, far = (p, q) => Math.abs(p[0] - q[0]) + Math.abs(p[1] - q[1]) + Math.abs(p[2] - q[2])
+    const hist = new Map()
+    for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) { const p = px(x, y), k = p.map(v => v >> 4).join(), h = hist.get(k) || [0, 0, 0, 0]; h[0]++; for (let i = 0; i < 3; i++) h[i + 1] += p[i]; hist.set(k, h) }
+    const m = [...hist.values()].sort((p, q) => q[0] - p[0])[0], bg = [1, 2, 3].map(i => m[i] / m[0])
+    let max = 0; for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) max = Math.max(max, far(px(x, y), bg))
+    const sum = [0, 0, 0, 0]
+    for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) { const p = px(x, y); if (far(p, bg) > max * 0.72) { sum[0]++; for (let i = 0; i < 3; i++) sum[i + 1] += p[i] } }
+    const ink = max > 60 && sum[0] ? [1, 2, 3].map(i => sum[i] / sum[0] / 255) : null
+    // letters the reader missed at either end touch the words, so grow over them, but stop at a ruled line
+    const top = cy(base - z * 0.8), low = cy(base + z * 0.05)
+    const inky = x => { let n = 0; for (let y = top; y <= low; y++) if (far(px(x, y), bg) > max * 0.45) n++; return n > (low - top) * 0.97 ? -1 : n > 0 }
+    const grow = (x, dir) => { let edge = x, gap = 0; for (let q = x + dir; q > 0 && q < W - 1 && gap < z * 0.22 && Math.abs(q - x) < z * 4; q += dir) { const v = inky(q); if (v === -1) break; if (v) { edge = q; gap = 0 } else gap++ } return edge }
+    x0 = Math.max(0, grow(x0, -1) - 2); x1 = Math.min(W - 1, grow(x1, 1) + 2)
+    const w = x1 - x0 + 1, h = y1 - y0 + 1
+    // for each column, the paper colour just above and just below; medians ignore stray ink
+    const edge = rows => {
+      const raw = []; for (let x = x0; x <= x1; x++) { const c = rows.map(y => px(x, cy(y))).sort((p, q) => far(p, bg) - far(q, bg)); raw.push(c[0]) }
+      const R = Math.max(3, Math.round(z * 0.8)), out = []
+      for (let i = 0; i < w; i++) { const win = []; for (let j = Math.max(0, i - R); j <= Math.min(w - 1, i + R); j += 2) win.push(raw[j]); out.push([0, 1, 2].map(k => win.map(p => p[k]).sort((p, q) => p - q)[win.length >> 1])) }
+      return out
+    }
+    const A = edge([y0, y0 - 1, y0 - 2, y0 + 1]), B = edge([y1, y1 + 1, y1 + 2, y1 - 1])
+    pm.destroy?.()
+    const o = new Uint8Array(w * h * 3)
+    for (let y = 0; y < h; y++) { const t = h > 1 ? y / (h - 1) : 0; for (let x = 0; x < w; x++) for (let k = 0; k < 3; k++) o[(y * w + x) * 3 + k] = A[x][k] * (1 - t) + B[x][k] * t }
+    return { ink, img: { px: o, w, h }, rect: [x0 / S + b[0], y0 / S + b[1], (x1 + 1) / S + b[0], (y1 + 1) / S + b[1]] }
+  }
+
+  // Put words read from a picture onto the page as invisible text, so they can be tapped, edited and searched like any other.
+  // rows: [{ y, bold, words: [{ text, x0, x1, h }] }] in page units
+  function addWords(pno, rows) {
+    doc.beginOperation('Read text')
+    try {
+      const page = doc.loadPage(pno), pobj = page.getObject(), m = mupdf.Matrix.invert(page.getTransform()), n = v => (+v.toFixed(4)).toString()
+      const pt = (x, y) => [x * m[0] + y * m[2] + m[4], x * m[1] + y * m[3] + m[5]], used = new Map()
+      let out = 'q 3 Tr\n'
+      for (const r of rows) {
+        const f = ourFont('arimo', r.bold), adv = c => f.f.advanceGlyph(encodeOwn(f, c)), has = c => encodeOwn(f, c) > 0
+        const ws = r.words.map(w => { const text = [...w.text].filter(c => c.length === 1 && !isMark(c) && has(c)).join(''); return { ...w, text, nat: [...text].reduce((s, c) => s + adv(c), 0) } }).filter(w => w.text)
+        if (!ws.length) continue
+        const hs = ws.map(w => w.h).sort((a, b) => a - b), h = hs[hs.length >> 1]
+        const size = Math.min(h * 1.9, Math.max(h * 0.95, ws.reduce((s, w) => s + w.x1 - w.x0, 0) / ws.reduce((s, w) => s + w.nat, 0)))
+        used.set(f.res, f.ref)
+        for (const w of ws) {
+          const dir = guessDir(w.text), { idx, levels: lv } = toVisual(w.text, dir)
+          const sq = Math.min(1, (w.x1 - w.x0) / (w.nat * size)) // never wider than the word, so the gaps stay
+          let x = w.x0 + (w.x1 - w.x0 - w.nat * size * sq) / 2
+          for (const i of idx) {
+            const c = lv[i] & 1 && MIR[w.text[i]] ? MIR[w.text[i]] : w.text[i], [px, py] = pt(x, r.y)
+            out += `BT /${f.res} 1 Tf ${[size * sq * m[0], size * sq * m[1], -size * m[2], -size * m[3], px, py].map(n).join(' ')} Tm <${encodeOwn(f, c).toString(16).padStart(4, '0')}> Tj ET\n`
+            x += adv(c) * size * sq
+          }
+        }
+      }
+      append(pobj, out + 'Q\n', used); doc.endOperation()
+    } catch (e) { doc.abandonOperation(); throw e }
+  }
+  function addPicture({ px, w, h }) { // written by hand, as addImage does not survive undo history
+    const d = doc.newDictionary(), name = v => doc.newName(v)
+    d.put('Type', name('XObject')); d.put('Subtype', name('Image')); d.put('Width', w); d.put('Height', h); d.put('ColorSpace', name('DeviceRGB')); d.put('BitsPerComponent', 8)
+    return doc.addStream(px, d)
+  }
+  function append(pobj, out, used, images = {}) {
+    let res = pobj.get('Resources')
+    if (res.isNull()) { res = pobj.getInheritable('Resources'); if (res.isNull()) res = doc.newDictionary(); pobj.put('Resources', res); res = pobj.get('Resources') }
+    if (!res.get('Font').isDictionary()) res.put('Font', doc.newDictionary())
+    for (const [id, ref] of used) res.get('Font').put(id, ref)
+    for (const id in images) { if (!res.get('XObject').isDictionary()) res.put('XObject', doc.newDictionary()); res.get('XObject').put(id, images[id]) }
+    const st = doc.addStream(out, {}), con = pobj.get('Contents')
+    if (con.isArray()) con.push(st)
+    else { const arr = doc.newArray(); if (!con.isNull()) arr.push(con); arr.push(st); pobj.put('Contents', arr) }
+  }
+
   function apply(line, ed) {
     const pno = line?.pno ?? ed.pno
     const page0 = doc.loadPage(pno), pool = new Map(pageFonts(page0).filter(f => f.map).map(f => [f.id, f]))
@@ -387,20 +467,20 @@ export function createEngine(mupdf, bidi, fontData, marks) {
         const after = pixels(pno, rect)
         let diff = 0; for (let i = 0; i < after.length; i++) if (Math.abs(after[i] - before[i]) > 24) diff++
         if (!diff && before.length) { // the words are part of a scan: paint over them with the paper colour
-          const hist = new Map()
-          for (let i = 0; i < before.length; i += 3) { const q = [before[i], before[i + 1], before[i + 2]].map(v => v >> 3).join(); hist.set(q, (hist.get(q) || 0) + 1) }
-          cover = [...hist].sort((a, b) => b[1] - a[1])[0][0].split(',').map(v => Math.min(1, (v * 8 + 7) / 255))
+          cover = paper(pno, line)
+          if (!ed.color && cover.ink) ed = { ...ed, color: cover.ink }
         }
       }
       // page space -> PDF user space
       const m = mupdf.Matrix.invert(page.getTransform()), n = v => (+v.toFixed(4)).toString()
       const pt = (x, y) => [x * m[0] + y * m[2] + m[4], x * m[1] + y * m[3] + m[5]]
       let out = 'q\n'
+      const tag = cover ? doc.countObjects() : 0
       if (cover) {
-        const c = [pt(rect[0] - 1, rect[1]), pt(rect[2] + 1, rect[1]), pt(rect[2] + 1, rect[3]), pt(rect[0] - 1, rect[3])]
-        out += `${cover.map(n).join(' ')} rg ${c.map((p, i) => n(p[0]) + ' ' + n(p[1]) + (i ? ' l' : ' m')).join(' ')} h f\n`
+        const c = cover.rect, o = pt(c[0], c[3]), u = pt(c[2], c[3]), v = pt(c[0], c[1])
+        out += `q ${[u[0] - o[0], u[1] - o[1], v[0] - o[0], v[1] - o[1], o[0], o[1]].map(n).join(' ')} cm /HEpaper${tag} Do Q\n`
       }
-      const used = new Map(), info = { kept: true, squeezed: 1 }
+      const used = new Map(), info = { kept: true, squeezed: 1, picture: !!cover }
       const paras = ed.text.replace(/\r/g, '').split('\n')
       const old = line ? line.chars : []
       if (ed.text.trim()) paras.forEach((t, li) => {
@@ -438,13 +518,7 @@ export function createEngine(mupdf, bidi, fontData, marks) {
         }
       })
       out += 'Q\n'
-      let res = pobj.get('Resources')
-      if (res.isNull()) { res = pobj.getInheritable('Resources'); if (res.isNull()) res = doc.newDictionary(); pobj.put('Resources', res); res = pobj.get('Resources') }
-      if (!res.get('Font').isDictionary()) res.put('Font', doc.newDictionary())
-      for (const [id, ref] of used) res.get('Font').put(id, ref)
-      const st = doc.addStream(out, {}), con = pobj.get('Contents')
-      if (con.isArray()) con.push(st)
-      else { const arr = doc.newArray(); if (!con.isNull()) arr.push(con); arr.push(st); pobj.put('Contents', arr) }
+      append(pobj, out, used, cover ? { ['HEpaper' + tag]: addPicture(cover.img) } : {})
       doc.endOperation()
       return info
     } catch (e) { doc.abandonOperation(); throw e }
@@ -465,6 +539,17 @@ export function createEngine(mupdf, bidi, fontData, marks) {
       doc = d; setup(); return 'ok'
     },
     blank(w = 595, h = 842) { doc = new mupdf.PDFDocument(); doc.insertPage(-1, doc.addPage([0, 0, w, h], 0, doc.newDictionary(), '')); setup() },
+    // pics: [{ bytes, w, h }] become pages no larger than A4, in the picture's own shape
+    fromPictures(pics) {
+      const d = new mupdf.PDFDocument()
+      for (const p of pics) {
+        const [a, b] = p.w > p.h ? [842, 595] : [595, 842], k = Math.min(a / p.w, b / p.h), w = p.w * k, h = p.h * k
+        const im = d.addImage(new mupdf.Image(p.bytes)), res = d.newDictionary(), xo = d.newDictionary(); xo.put('Pic', im); res.put('XObject', xo)
+        d.insertPage(-1, d.addPage([0, 0, w, h], 0, res, `q ${w} 0 0 ${h} 0 0 cm /Pic Do Q`))
+      }
+      doc = d; setup()
+    },
+    addWords,
     count: () => doc.countPages(),
     bounds: i => doc.loadPage(i).getBounds(),
     readLines, apply, pickFont,
